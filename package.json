@@ -1,0 +1,11 @@
+{
+  "name": "streetworks-demo",
+  "private": true,
+  "version": "1.0.0",
+  "description": "StreetWorks AI — разбор заявок на городские работы, Кызылорда",
+  "engines": { "node": ">=20" },
+  "dependencies": {
+    "jsonwebtoken": "^9.0.2",
+    "nodemailer": "^6.9.16"
+  }
+}

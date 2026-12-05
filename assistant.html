@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="kk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>StreetWorks AI — ИИ-ассистент</title>
+<link rel="stylesheet" href="/assets/app.css">
+</head>
+<body data-page="assistant">
+<main>
+  <h1 data-t="aiTitle"></h1>
+  <p class="small" data-t="aiHint"></p>
+
+  <section class="card">
+    <div id="chat-log" class="chat-log" aria-live="polite"></div>
+    <form class="row" id="chat-form">
+      <input id="chat-input" type="text" data-ph="aiPh" autocomplete="off">
+      <button id="send-btn" class="primary" type="submit" data-t="aiSend"></button>
+    </form>
+    <p class="small" id="no-apps" data-t="aiEmpty" hidden></p>
+  </section>
+
+  <p class="small" data-t="proto"></p>
+</main>
+
+<script src="/assets/common.js"></script>
+<script>
+if (requireAuth()) {
+  fetchApps().then((d) => { $("no-apps").hidden = d.apps.length > 0; }).catch(() => {});
+  const log = $("chat-log");
+  const add = (who, text, cls) => { log.append(el("div", `${who}: ${text}`, "msg " + cls)); log.scrollTop = log.scrollHeight; };
+
+  $("chat-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const input = $("chat-input");
+    const message = input.value.trim();
+    if (!message) return;
+    input.value = "";
+    add(t().you, message, "msg-user");
+    $("send-btn").disabled = true;
+    try {
+      const r = await fetch("/api/assistant", {
+        method: "POST", headers: authHeaders(),
+        body: JSON.stringify({ message, lang }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (handleUnauthorized(r)) return;
+      if (!r.ok) throw new Error(d.error || "HTTP " + r.status);
+      add(t().ai, d.reply || "", "msg-ai");
+    } catch (err) {
+      add(t().ai, err.message, "msg-ai");
+    } finally {
+      $("send-btn").disabled = false;
+    }
+  };
+}
+</script>
+</body>
+</html>

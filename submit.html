@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="kk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>StreetWorks AI — Подать заявку</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="/assets/app.css">
+<style>
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px 14px;margin-top:12px}
+.grid label{display:block;font-size:14px;color:var(--muted)}
+.grid input,.grid select{margin-top:4px}
+select{width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:10px;font:inherit;background:#fff;color:inherit}
+#pick-map{height:380px;width:100%;border-radius:12px;border:1px solid var(--line);margin-top:8px}
+</style>
+</head>
+<body data-page="submit">
+<main>
+  <h1 data-t="submitTitle"></h1>
+  <p class="small" data-t="submitSub"></p>
+
+  <section class="card">
+    <label for="text" data-t="label"></label>
+    <textarea id="text" maxlength="2000"></textarea>
+    <div class="examples"><span class="small" data-t="examples"></span><span id="examples" class="examples" style="margin:0"></span></div>
+    <button id="go" class="btn-accent wide" data-t="go"></button>
+    <p class="small" data-t="privacy"></p>
+    <div id="ai-error" aria-live="polite" hidden></div>
+    <p class="small"><span data-t="manualHint"></span> <button id="manual" type="button" data-t="manual"></button></p>
+  </section>
+
+  <section class="card" id="form-card" hidden>
+    <h2 data-t="formTitle"></h2>
+    <p class="small" data-t="formHint"></p>
+    <div id="ai-notes"></div>
+    <div class="grid" id="fields"></div>
+    <p class="small" id="map-note" aria-live="polite"></p>
+    <div id="pick-map"></div>
+    <p id="live" class="small" aria-live="polite"></p>
+    <p class="small" data-t="publicNote"></p>
+    <div class="row">
+      <button id="send" class="btn-accent" data-t="submitBtn"></button>
+      <button id="discard" data-t="discard"></button>
+    </div>
+    <p id="send-msg" aria-live="polite"></p>
+  </section>
+
+  <section class="card" id="done" hidden>
+    <p class="success" data-t="saved"></p>
+    <div class="row">
+      <a class="btn primary" href="/cabinet" data-t="openCabinet"></a>
+      <a class="btn" id="to-map" href="/" data-t="openMap"></a>
+    </div>
+  </section>
+
+  <p class="small" data-t="proto"></p>
+</main>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="/assets/conflict.js"></script>
+<script src="/assets/common.js"></script>
+<script>
+if (requireAuth()) {
+  const FIELDS = [
+    ["organization", "text"], ["work_type_label", "text"], ["work_category", "select"],
+    ["location_text", "text"], ["start_date", "date"], ["end_date", "date"],
+    ["urgency", "select"], ["schedule_flexibility", "select"], ["estimated_radius_m", "number"],
+  ];
+  const OPTIONS = {
+    work_category: ["road_repair", "water_supply", "sewage", "heating", "electricity_telecom", "landscaping", "other"],
+    urgency: ["emergency", "planned", "cosmetic"],
+    schedule_flexibility: ["rigid", "moderate", "flexible"],
+  };
+  // draft — заявка, которую пользователь сейчас проверяет и правит
+  let draft = null, coords = null, geoNote = "", busy = false, sending = false, existing = [];
+  let map = null, others = null, mine = null;
+
+  function renderExamples() {
+    $("examples").replaceChildren(...t().ex.map(([name, text]) => {
+      const b = el("button", name);
+      b.type = "button";
+      b.onclick = () => { $("text").value = text; };
+      return b;
+    }));
+  }
+
+  function readForm() {
+    for (const [key, type] of FIELDS) {
+      const v = $("f-" + key).value.trim();
+      draft[key] = type === "number" ? Number(v) || 150 : v || null;
+    }
+  }
+
+  function renderFields() {
+    $("fields").replaceChildren(...FIELDS.map(([key, type]) => {
+      const label = el("label", t().f[key]);
+      let input;
+      if (type === "select") {
+        input = el("select");
+        for (const o of OPTIONS[key]) input.add(new Option(t().v[o], o));
+      } else {
+        input = el("input");
+        input.type = type;
+        if (type === "number") { input.min = 10; input.max = 2000; input.step = 10; }
+      }
+      input.id = "f-" + key;
+      const v = draft[key];
+      input.value = v === null || v === undefined || v === "Не указано" ? (type === "select" ? OPTIONS[key][0] : "") : v;
+      input.onchange = () => { readForm(); drawMap(); };
+      label.append(input);
+      return label;
+    }));
+  }
+
+  function ensureMap() {
+    if (map !== null) return;
+    map = makeMap("pick-map", 13) || false;
+    if (!map) return;
+    others = L.layerGroup().addTo(map);
+    map.on("click", (e) => {
+      coords = { lat: e.latlng.lat, lon: e.latlng.lng, precision: "exact" };
+      geoNote = "pointSet";
+      drawMap();
+    });
+  }
+
+  // Новая точка, соседние заявки и живая проверка конфликтов
+  function drawMap() {
+    $("map-note").textContent = t()[coords ? geoNote || "pointSet" : "needPoint"];
+    $("map-note").className = coords ? "small" : "small error";
+    if (map) {
+      others.clearLayers();
+      for (const a of existing) {
+        if (!hasPoint(a.coords)) continue;
+        L.circle([a.coords.lat, a.coords.lon], { radius: a.estimated_radius_m || 150, color: "#64748b", weight: 1, fillOpacity: 0.1 })
+          .bindTooltip(`#${a.id} ${a.work_type_label || ""}`).addTo(others);
+      }
+      if (coords) {
+        L.circle([coords.lat, coords.lon], { radius: draft.estimated_radius_m || 150, color: "#d9620a", fillOpacity: 0.25 }).addTo(others);
+        L.circleMarker([coords.lat, coords.lon], { radius: 7, color: "#d9620a", fillOpacity: 1 }).addTo(others);
+      }
+    }
+    if (!coords || typeof evaluateConflicts !== "function") return $("live").replaceChildren();
+    const { conflicts } = evaluateConflicts([...existing, { ...draft, id: -1, coords }]);
+    const ids = conflicts.filter((c) => c.ids.includes(-1)).map((c) => "#" + c.ids.find((i) => i !== -1));
+    $("live").textContent = ids.length ? t().liveConflict + ids.join(", ") : t().liveOk;
+    $("live").className = ids.length ? "error" : "small";
+  }
+
+  async function openForm(application) {
+    draft = { ...application };
+    coords = hasPoint(application.coords) ? application.coords : null;
+    geoNote = coords ? "geoFound" : "";
+    $("form-card").hidden = false;
+    $("done").hidden = true;
+    $("send-msg").replaceChildren();
+    renderFields();
+    renderNotes();
+    ensureMap();
+    if (map) {
+      map.invalidateSize();
+      if (coords) map.setView([coords.lat, coords.lon], 16);
+    }
+    try { existing = (await fetchApps()).apps.map((a) => a.application); } catch { existing = []; }
+    drawMap();
+    $("form-card").scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  function renderNotes() {
+    const box = $("ai-notes");
+    box.replaceChildren();
+    if (draft?.ambiguities?.length) {
+      const ul = el("ul", null, "small");
+      ul.append(...draft.ambiguities.map((a) => el("li", a)));
+      box.append(el("h3", t().notes), ul);
+    }
+  }
+
+  function render() {
+    renderExamples();
+    $("go").textContent = busy ? t().wait : t().go;
+    $("go").disabled = busy;
+    $("send").textContent = sending ? t().sendingApp : t().submitBtn;
+    $("send").disabled = sending;
+    if (draft) { readForm(); renderFields(); renderNotes(); drawMap(); }
+  }
+
+  function showAiError(kind, detail) {
+    const box = $("ai-error");
+    box.hidden = false;
+    box.replaceChildren(el("p", t().err[kind] || t().err.other, "error"));
+    if (detail) box.append(el("p", detail, "small"));
+  }
+
+  $("go").onclick = async () => {
+    const text = $("text").value.trim();
+    $("ai-error").hidden = true;
+    if (!text) return showAiError("text");
+    busy = true; render();
+    try {
+      const r = await fetch("/api/analyze", {
+        method: "POST", headers: authHeaders(), signal: AbortSignal.timeout(65000),
+        body: JSON.stringify({ text }),
+      });
+      if (handleUnauthorized(r)) return;
+      const data = await r.json().catch(() => null);
+      if (r.ok && data?.application) await openForm(data.application);
+      else showAiError(data?.error || "other", data?.detail || "HTTP " + r.status);
+    } catch (e) {
+      showAiError("other", e.name === "TimeoutError" ? "Сервер не ответил за 65 секунд." : e.message);
+    } finally {
+      busy = false; render();
+    }
+  };
+
+  $("manual").onclick = () => {
+    $("ai-error").hidden = true;
+    openForm({ organization: "", work_type_label: $("text").value.trim().slice(0, 160), work_category: "other",
+      urgency: "planned", schedule_flexibility: "moderate", estimated_radius_m: 150, needs_human_review: true, ambiguities: [] });
+  };
+
+  $("discard").onclick = () => { draft = coords = null; $("form-card").hidden = true; };
+
+  $("send").onclick = async () => {
+    readForm();
+    const msg = $("send-msg");
+    if (!coords) { msg.textContent = t().needPoint; msg.className = "error"; return drawMap(); }
+    if (draft.start_date && draft.end_date && draft.end_date < draft.start_date) { msg.textContent = t().badDates; msg.className = "error"; return; }
+    sending = true; render();
+    try {
+      const r = await fetch("/api/applications", {
+        method: "POST", headers: authHeaders(),
+        body: JSON.stringify({ application: { ...draft, coords } }),
+      });
+      if (handleUnauthorized(r)) return;
+      const data = await r.json().catch(() => null);
+      if (!r.ok) { msg.textContent = t().saveErr[data?.error] || t().saveErr.other; msg.className = "error"; return; }
+      $("to-map").href = "/?focus=" + data.application.id;
+      draft = coords = null;
+      $("text").value = "";
+      $("form-card").hidden = true;
+      $("done").hidden = false;
+    } catch {
+      msg.textContent = t().saveErr.other; msg.className = "error";
+    } finally {
+      sending = false; render();
+    }
+  };
+
+  onLang(render);
+  render();
+}
+</script>
+</body>
+</html>

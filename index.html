@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="kk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>StreetWorks AI — Карта</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="/assets/app.css">
+</head>
+<body data-page="index">
+<main>
+  <div class="hero">
+    <div>
+      <h1 data-t="homeTitle"></h1>
+      <p class="small" data-t="homeSub"></p>
+    </div>
+    <a class="btn btn-accent" href="/submit" data-t="homeCta"></a>
+  </div>
+
+  <div class="stats">
+    <div class="stat"><b id="s-total">0</b><span class="small" data-t="statTotal"></span></div>
+    <div class="stat"><b id="s-conflict">0</b><span class="small" data-t="statConflict"></span></div>
+    <div class="stat"><b id="s-review">0</b><span class="small" data-t="statReview"></span></div>
+  </div>
+
+  <section class="card">
+    <p class="small" data-t="mapHint"></p>
+    <p class="error" id="load-error" data-t="loadErr" hidden></p>
+    <p class="error" id="not-shared" data-t="notShared" hidden></p>
+    <div id="map"></div>
+    <div class="legend" id="legend"></div>
+    <div id="unlocated-box" hidden style="margin-top:12px">
+      <strong data-t="unlocatedTitle"></strong>
+      <ul id="unlocated-list" class="small" style="margin:6px 0 0;padding-left:20px"></ul>
+    </div>
+    <p class="small" data-t="localNote" style="margin-top:12px"></p>
+  </section>
+
+  <p class="small" data-t="proto"></p>
+</main>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="/assets/common.js"></script>
+<script>
+const map = makeMap("map", 13);
+const zones = map ? L.layerGroup().addTo(map) : null;
+let data = null, loadError = false, focused = false;
+
+async function load() {
+  try { data = await fetchApps(); loadError = false; }
+  catch { loadError = true; }
+  render();
+}
+
+function render() {
+  $("load-error").hidden = !loadError;
+  $("not-shared").hidden = !data || data.shared;
+  const apps = data?.apps || [];
+  if (zones) zones.clearLayers();
+  const unlocated = [];
+  for (const row of apps) {
+    const app = row.application;
+    if (hasPoint(app.coords) && zones) {
+      const popup = el("div");
+      popup.append(el("b", `#${app.id} · ${app.organization || t().none}`), el("br"), app.work_type_label || "", el("br"),
+        app.location_text || "", el("br"), dateRange(app), el("br"), statusBadge(row.status));
+      if (row.mine) popup.append(" ", el("span", t().mine, "badge st-unverified"));
+      L.circle([app.coords.lat, app.coords.lon], {
+        radius: Number(app.estimated_radius_m) || 150,
+        color: STATUS_COLOR[row.status] || "#64748b",
+        weight: row.mine ? 4 : 2,
+        fillOpacity: 0.22,
+      }).bindPopup(popup).addTo(zones);
+    } else if (!hasPoint(app.coords)) {
+      unlocated.push(`#${app.id} ${app.organization || t().none} — ${app.location_text || app.work_type_label || "-"}`);
+    }
+  }
+  $("unlocated-list").replaceChildren(...unlocated.map((x) => el("li", x)));
+  $("unlocated-box").hidden = unlocated.length === 0;
+
+  $("s-total").textContent = apps.length;
+  $("s-conflict").textContent = apps.filter((a) => a.status === "conflict").length;
+  $("s-review").textContent = apps.filter((a) => a.status === "unverified" || a.application.needs_human_review).length;
+
+  $("legend").replaceChildren(...Object.keys(STATUS_COLOR).map((s) => {
+    const span = el("span");
+    const dot = el("i"); dot.style.background = STATUS_COLOR[s];
+    span.append(dot, t().status[s]);
+    return span;
+  }));
+
+  // Переход со страницы заявки: /?focus=ID приближает карту к этой заявке (один раз)
+  const focus = Number(new URLSearchParams(location.search).get("focus"));
+  const target = apps.find((a) => a.application.id === focus);
+  if (!focused && map && target && hasPoint(target.application.coords)) {
+    focused = true;
+    map.setView([target.application.coords.lat, target.application.coords.lon], 16);
+  }
+}
+onLang(render);
+load();
+// Новые заявки других пользователей появляются без перезагрузки
+setInterval(() => { if (!document.hidden) load(); }, 30000);
+</script>
+</body>
+</html>

@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="kk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>StreetWorks AI — Вход</title>
+<link rel="stylesheet" href="/assets/app.css">
+</head>
+<body data-page="login">
+<main>
+  <section class="card narrow">
+    <div class="steps"><span id="step1" class="on"></span><span id="step2"></span></div>
+    <h1 data-t="authTitle"></h1>
+    <p class="small" data-t="authHint"></p>
+
+    <!-- Уже вошли -->
+    <div id="logged" hidden>
+      <p><span data-t="loggedAs"></span><b id="logged-email"></b></p>
+      <div class="row">
+        <a class="btn primary" href="/cabinet" data-t="toCabinet"></a>
+        <button id="logout-btn" data-t="logout"></button>
+      </div>
+    </div>
+
+    <!-- Демо-режим: вход без почты -->
+    <div id="guest-box" hidden>
+      <button id="guest-btn" class="primary wide" style="margin-top:0" data-t="guestBtn"></button>
+      <p class="small" data-t="guestHint"></p>
+      <p class="small" style="text-align:center;margin:8px 0" data-t="orEmail"></p>
+    </div>
+
+    <!-- Шаг 1: email -->
+    <form id="email-form">
+      <label for="email" data-t="emailLabel"></label>
+      <input id="email" type="email" autocomplete="email" required data-ph="emailPh">
+      <button id="send-btn" class="btn-accent wide" type="submit" data-t="sendCode"></button>
+    </form>
+
+    <!-- Шаг 2: код -->
+    <form id="code-form" hidden>
+      <p class="small"><span data-t="codeSent"></span><b id="sent-to"></b></p>
+      <p id="demo-code" class="card" style="margin:8px 0;background:#fff7ed;box-shadow:none" hidden></p>
+      <label for="code" data-t="codeLabel"></label>
+      <input id="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="\d{6}" required data-ph="codePh">
+      <button id="verify-btn" class="btn-accent wide" type="submit" data-t="verifyCode"></button>
+      <div class="row">
+        <button type="button" id="change-btn" data-t="changeEmail"></button>
+        <button type="button" id="resend-btn" data-t="resend"></button>
+      </div>
+    </form>
+
+    <p class="small" id="status" aria-live="polite"></p>
+  </section>
+</main>
+
+<script src="/assets/common.js"></script>
+<script>
+const next = (() => {
+  const n = new URLSearchParams(location.search).get("next") || "/cabinet";
+  return n.startsWith("/") && !n.startsWith("//") ? n : "/cabinet";
+})();
+
+function show(step) {
+  const logged = step === "logged";
+  $("logged").hidden = !logged;
+  $("email-form").hidden = step !== "email";
+  $("code-form").hidden = step !== "code";
+  $("step1").className = "on";
+  $("step2").className = step === "email" ? "" : "on";
+  if (logged) $("logged-email").textContent = getEmail();
+}
+function status(text, kind) { $("status").textContent = text || ""; $("status").className = "small " + (kind || ""); }
+
+async function post(url, body) {
+  const r = await fetch(url, { method: "POST", headers: authHeaders(), body: JSON.stringify(body) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || "HTTP " + r.status);
+  return d;
+}
+
+async function sendCode() {
+  const email = $("email").value.trim();
+  if (!email) return;
+  $("send-btn").disabled = $("resend-btn").disabled = true;
+  status(t().sending);
+  try {
+    const d = await post("/api/auth/request-code", { email });
+    $("sent-to").textContent = email;
+    // Демо-режим: сервер вернул код — показываем его и сразу подставляем
+    const box = $("demo-code");
+    box.hidden = !d.demoCode;
+    if (d.demoCode) {
+      box.replaceChildren(el("span", t().demoCode), el("b", d.demoCode));
+      if (!d.emailSent) box.append(el("br"), el("span", t().demoNoEmail, "small"));
+      $("code").value = d.demoCode;
+    }
+    show("code");
+    status("");
+    $("code").focus();
+  } catch (e) { status(e.message, "error"); }
+  $("send-btn").disabled = $("resend-btn").disabled = false;
+}
+
+$("email-form").onsubmit = (e) => { e.preventDefault(); sendCode(); };
+$("resend-btn").onclick = sendCode;
+$("change-btn").onclick = () => { show("email"); status(""); $("code").value = ""; };
+$("logout-btn").onclick = logout;
+
+$("code-form").onsubmit = async (e) => {
+  e.preventDefault();
+  $("verify-btn").disabled = true;
+  status(t().checking);
+  try {
+    const d = await post("/api/auth/verify-code", { email: $("email").value.trim(), code: $("code").value.trim() });
+    setSession(d);
+    location.replace(next);
+  } catch (err) {
+    status(err.message, "error");
+    $("verify-btn").disabled = false;
+  }
+};
+
+// Кнопка «Войти как гость» видна, только если на сервере включён DEMO_MODE
+function refreshGuest() {
+  fetch("/api/auth/guest").then((r) => r.json()).then((d) => {
+    $("guest-box").hidden = !d.demo || isLoggedIn();
+  }).catch(() => {});
+}
+refreshGuest();
+$("guest-btn").onclick = async () => {
+  $("guest-btn").disabled = true;
+  status(t().checking);
+  try {
+    const d = await post("/api/auth/guest", {});
+    setSession(d);
+    location.replace(next);
+  } catch (e) { status(e.message, "error"); $("guest-btn").disabled = false; }
+};
+
+show(isLoggedIn() ? "logged" : "email");
+// Если сохранённые данные устарели (сессия на сервере закончилась) — показать форму входа
+if (isLoggedIn()) checkSession().then((info) => { if (info === null) { show("email"); refreshGuest(); } });
+if (!isLoggedIn() && new URLSearchParams(location.search).get("next")) status(t().needAuth);
+onLang(() => { if (isLoggedIn()) show("logged"); });
+</script>
+</body>
+</html>

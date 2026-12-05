@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="kk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>StreetWorks AI — Личный кабинет</title>
+<link rel="stylesheet" href="/assets/app.css">
+</head>
+<body data-page="cabinet">
+<main>
+  <section class="card profile">
+    <div>
+      <h1 data-t="cabTitle"></h1>
+      <p class="small"><span data-t="loggedAs"></span><b id="me"></b></p>
+    </div>
+    <div class="row" style="margin:0">
+      <a class="btn btn-accent" href="/submit" data-t="homeCta"></a>
+      <button id="logout-btn" data-t="logout"></button>
+    </div>
+  </section>
+
+  <div class="stats">
+    <div class="stat"><b id="s-total">0</b><span class="small" data-t="statTotal"></span></div>
+    <div class="stat"><b id="s-conflict">0</b><span class="small" data-t="statConflict"></span></div>
+    <div class="stat"><b id="s-review">0</b><span class="small" data-t="statReview"></span></div>
+  </div>
+
+  <section class="card">
+    <h2 data-t="cabMine"></h2>
+    <p class="error" id="load-error" data-t="loadErr" hidden></p>
+    <div id="list"></div>
+  </section>
+
+  <p class="small" data-t="localNote"></p>
+</main>
+
+<script src="/assets/conflict.js"></script>
+<script src="/assets/common.js"></script>
+<script>
+if (requireAuth()) {
+  $("logout-btn").onclick = logout;
+
+  let rows = [], loadError = false;
+  async function load() {
+    try { rows = (await fetchApps()).apps.filter((a) => a.mine).reverse(); loadError = false; }
+    catch { loadError = true; }
+    render();
+  }
+
+  function render() {
+    $("me").textContent = getEmail();
+    $("load-error").hidden = !loadError;
+    const apps = rows;
+    $("s-total").textContent = apps.length;
+    $("s-conflict").textContent = apps.filter((a) => a.status === "conflict").length;
+    $("s-review").textContent = apps.filter((a) => a.status === "unverified" || a.application.needs_human_review).length;
+
+    const list = $("list");
+    if (!apps.length) {
+      const empty = el("div", null, "empty");
+      const a = el("a", t().cabFirst, "btn btn-accent"); a.href = "/submit";
+      empty.append(el("p", t().cabEmpty), a);
+      return list.replaceChildren(empty);
+    }
+
+    list.replaceChildren(...apps.map((row) => {
+      const app = row.application;
+      const item = el("article", null, "app-item");
+      const head = el("div", null, "app-head");
+      const title = el("div");
+      title.append(el("h3", `#${app.id} · ${app.work_type_label || t().v[app.work_category] || t().none}`));
+      title.append(el("div", `${app.location_text || t().none} · ${dateRange(app)}`, "app-meta"));
+      title.append(el("div", `${t().added}${(row.created_at || "").slice(0, 10) || "—"}`, "app-meta"));
+      head.append(title, statusBadge(row.status));
+
+      const details = el("details");
+      details.append(el("summary", t().details), appDetails(app));
+
+      const actions = el("div", null, "row");
+      const map = el("a", t().openMap, "btn"); map.href = "/?focus=" + app.id;
+      const del = el("button", t().remove, "danger");
+      del.onclick = async () => {
+        if (!confirm(t().removeAsk)) return;
+        del.disabled = true;
+        try { await deleteApp(app.id); } catch { alert(t().saveErr.other); }
+        load();
+      };
+      actions.append(map, del);
+
+      item.append(head, details, actions);
+      return item;
+    }));
+  }
+
+  onLang(render);
+  render();
+  load();
+}
+</script>
+</body>
+</html>
